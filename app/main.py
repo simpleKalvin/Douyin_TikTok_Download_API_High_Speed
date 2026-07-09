@@ -36,6 +36,7 @@
 # FastAPI APP
 import uvicorn
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from app.api.router import router as api_router
 
 # PyWebIO APP
@@ -140,7 +141,12 @@ app.include_router(api_router, prefix="/api")
 
 # PyWebIO APP
 if config['Web']['PyWebIO_Enable']:
-    webapp = asgi_app(lambda: MainView().main_view())
+    # 挂载项目根目录为静态资源，favicon 等本地资源无需外部 CDN
+    # Mount project root as static files so favicon etc. work without external CDN
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    app.mount("/static", StaticFiles(directory=project_root), name="static")
+    # cdn=False: 使用 PyWebIO 随包自带的本地资源，完全不依赖外部 CDN
+    webapp = asgi_app(lambda: MainView().main_view(), cdn=False)
     app.mount("/", webapp)
 
 if __name__ == '__main__':

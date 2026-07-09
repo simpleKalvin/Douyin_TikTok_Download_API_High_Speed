@@ -14,18 +14,18 @@ Web:
   # Web Information
   Tab_Title: Douyin_TikTok_Download_API    # Web title | Web标题
   Description: Douyin_TikTok_Download_API is a free open-source API service for Douyin/TikTok. It provides a simple, fast, and stable API for developers to develop applications based on Douyin/TikTok.    # Web description | Web描述
-  Favicon: https://raw.githubusercontent.com/Evil0ctal/Douyin_TikTok_Download_API/main/logo/logo192.png    # Web favicon | Web图标
+  Favicon: /static/logo/logo192.png    # Web favicon | Web图标（本地资源，不依赖外部CDN）
 
   # Fun Configuration
   Easter_Egg: true    # Enable Easter Egg | 启用彩蛋
-  Live2D_Enable: true
+  Live2D_Enable: false    # 禁用 Live2D，不再加载外部 CDN 资源
   Live2D_JS: https://fastly.jsdelivr.net/gh/TikHubIO/TikHub_live2d@latest/autoload.js
 
 # API
 API:
   # Network Configuration
   Host_IP: 0.0.0.0    # default IP | 默认IP
-  Host_Port: 80    # default port is 80 | 默认端口为80
+  Host_Port: 8088    # default port is 80 | 默认端口为80
   Docs_URL: /docs    # API documentation URL | API文档URL
   Redoc_URL: /redoc    # API documentation URL | API文档URL
 
