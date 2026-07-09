@@ -85,8 +85,8 @@ async def update_cookie_api(request: Request,
     try:
         if service == "douyin":
             from crawlers.douyin.web.web_crawler import DouyinWebCrawler
-            douyin_crawler = DouyinWebCrawler()
-            await douyin_crawler.update_cookie(cookie)
+            # 直接调用静态方法，避免实例化 DouyinWebCrawler 造成 _shared_client 泄漏
+            await DouyinWebCrawler.update_cookie(cookie)
             return ResponseModel(code=200,
                                 router=request.url.path,
                                 data={"message": f"Cookie for {service} updated successfully"})

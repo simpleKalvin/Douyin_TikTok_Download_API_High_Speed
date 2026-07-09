@@ -368,15 +368,18 @@ class DouyinWebCrawler:
         # 对于URL列表
         return await WebCastIdFetcher.get_all_webcast_id(urls)
 
-    async def update_cookie(self, cookie: str):
+    @staticmethod
+    async def update_cookie(cookie: str):
         """
         更新指定服务的Cookie
-        
+
+        实现为静态方法：cookie 更新操作的是模块级的全局 config，
+        与 crawler 实例无关，无需实例化 DouyinWebCrawler，也避免
+        实例化时创建无用的 _shared_client 造成泄漏。
+
         Args:
-            service: 服务名称 (如: douyin_web)
             cookie: 新的Cookie值
         """
-        global config
         service = "douyin"
         print('DouyinWebCrawler before update', config["TokenManager"][service]["headers"]["Cookie"])
         print('DouyinWebCrawler to update', cookie)
