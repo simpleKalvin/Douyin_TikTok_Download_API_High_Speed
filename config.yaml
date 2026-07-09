@@ -7,7 +7,7 @@ Web:
   Domain: https://douyin.wtf    # Web domain | Web域名
 
   # APP Configuration
-  PyWebIO_Theme: minty    # PyWebIO theme | PyWebIO主题
+  PyWebIO_Theme: default    # PyWebIO 主题（default 不依赖外部 Google Fonts）| PyWebIO theme (default has no external font dependency)
   Max_Take_URLs: 30    # Maximum number of URLs that can be taken at a time | 一次最多可以取得的URL数量
 
 
