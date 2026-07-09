@@ -438,11 +438,13 @@ class AwemeIdFetcher:
     _TIKTOK_NOTFOUND_PATTERN = re.compile(r"notfound")
 
     @classmethod
-    async def get_aweme_id(cls, url: str) -> str:
+    async def get_aweme_id(cls, url: str, client: httpx.AsyncClient = None) -> str:
         """
         获取TikTok作品aweme_id或photo_id
         Args:
             url: 作品链接
+            client (httpx.AsyncClient): 可选的共享 client，传入则复用连接池
+                且不被关闭 / Optional shared client, reused and NOT closed
         Return:
             aweme_id: 作品唯一标识
         """
@@ -459,7 +461,6 @@ class AwemeIdFetcher:
 
         # 处理不是短连接的情况
         if "tiktok" and "@" in url:
-            print(f"输入的URL无需重定向: {url}")
             video_match = cls._TIKTOK_AWEMEID_PATTERN.search(url)
             photo_match = cls._TIKTOK_PHOTOID_PATTERN.search(url)
 
@@ -474,38 +475,48 @@ class AwemeIdFetcher:
             return aweme_id
 
         # 处理短连接的情况，根据重定向后的链接获取aweme_id
-        print(f"输入的URL需要重定向: {url}")
+        async def _resolve(c: httpx.AsyncClient) -> str:
+            response = await c.get(url, follow_redirects=True)
+
+            if response.status_code in {200, 444}:
+                if cls._TIKTOK_NOTFOUND_PATTERN.search(str(response.url)):
+                    raise APINotFoundError("页面不可用，可能是由于区域限制（代理）造成的。类名: {0}"
+                                           .format(cls.__name__)
+                                           )
+
+                video_match = cls._TIKTOK_AWEMEID_PATTERN.search(str(response.url))
+                photo_match = cls._TIKTOK_PHOTOID_PATTERN.search(str(response.url))
+
+                if not video_match and not photo_match:
+                    raise APIResponseError("未在响应中找到 aweme_id 或 photo_id")
+
+                aweme_id = video_match.group(1) if video_match else photo_match.group(1)
+
+                if aweme_id is None:
+                    raise RuntimeError("获取 aweme_id 或 photo_id 失败，{0}".format(response.url))
+
+                return aweme_id
+            else:
+                raise ConnectionError("接口状态码异常 {0}，请检查重试".format(response.status_code))
+
+        if client is not None:
+            try:
+                return await _resolve(client)
+            except httpx.RequestError as exc:
+                raise APIConnectionError("请求端点失败，请检查当前网络环境。链接：{0}，代理：{1}，异常类名：{2}，异常详细信息：{3}"
+                                         .format(url, TokenManager.proxies, cls.__name__, exc)
+                                         )
+
         transport = httpx.AsyncHTTPTransport(retries=10)
         async with httpx.AsyncClient(
                 transport=transport, proxies=TokenManager.proxies, timeout=10
-        ) as client:
+        ) as tmp_client:
             try:
-                response = await client.get(url, follow_redirects=True)
-
-                if response.status_code in {200, 444}:
-                    if cls._TIKTOK_NOTFOUND_PATTERN.search(str(response.url)):
-                        raise APINotFoundError("页面不可用，可能是由于区域限制（代理）造成的。类名: {0}"
-                                               .format(cls.__name__)
-                                               )
-
-                    video_match = cls._TIKTOK_AWEMEID_PATTERN.search(str(response.url))
-                    photo_match = cls._TIKTOK_PHOTOID_PATTERN.search(str(response.url))
-
-                    if not video_match and not photo_match:
-                        raise APIResponseError("未在响应中找到 aweme_id 或 photo_id")
-
-                    aweme_id = video_match.group(1) if video_match else photo_match.group(1)
-
-                    if aweme_id is None:
-                        raise RuntimeError("获取 aweme_id 或 photo_id 失败，{0}".format(response.url))
-
-                    return aweme_id
-                else:
-                    raise ConnectionError("接口状态码异常 {0}，请检查重试".format(response.status_code))
+                return await _resolve(tmp_client)
 
             except httpx.RequestError as exc:
                 # 捕获所有与 httpx 请求相关的异常情况
-                raise APIConnectionError("请求端点失败，请检查当前网络环境。 链接：{0}，代理：{1}，异常类名：{2}，异常详细信息：{3}"
+                raise APIConnectionError("请求端点失败，请检查当前网络环境。链接：{0}，代理：{1}，异常类名：{2}，异常详细信息：{3}"
                                          .format(url, TokenManager.proxies, cls.__name__, exc)
                                          )
 

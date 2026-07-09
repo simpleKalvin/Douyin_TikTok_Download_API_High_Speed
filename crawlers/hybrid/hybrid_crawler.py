@@ -53,11 +53,12 @@ class HybridCrawler:
         从 Bilibili URL 中提取 BV 号，支持短链重定向
         """
         # 如果是 b23.tv 短链，需要重定向获取真实URL
+        # 复用 Bilibili 共享 client 的连接池 / Reuse Bilibili shared client pool
         if "b23.tv" in url:
-            async with httpx.AsyncClient() as client:
-                response = await client.head(url, follow_redirects=True)
-                url = str(response.url)
-        
+            client = self.BilibiliWebCrawler._shared_client
+            response = await client.head(url, follow_redirects=True)
+            url = str(response.url)
+
         # 从URL中提取BV号
         bv_pattern = r'(?:video\/|\/)(BV[A-Za-z0-9]+)'
         match = re.search(bv_pattern, url)

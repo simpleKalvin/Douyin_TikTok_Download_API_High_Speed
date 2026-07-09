@@ -66,6 +66,9 @@ class BaseCrawler:
             timeout: int = 10,
             max_tasks: int = 50,
             crawler_headers: dict = {},
+            # 外部注入的共享 client：传入则复用且在退出时不会被关闭
+            # Externally injected shared client: reused and NOT closed on exit
+            aclient: httpx.AsyncClient = None,
     ):
         if isinstance(proxies, dict):
             self.proxies = proxies
@@ -74,6 +77,10 @@ class BaseCrawler:
             self.proxies = None
 
         # 爬虫请求头 / Crawler request header
+        # 注意：headers 不再固定写入 client，而是每次请求按需传入，
+        # 这样 cookie 热更新后无需重建共享 client。
+        # Headers are passed per-request so a shared client picks up
+        # hot-reloaded cookies without being rebuilt.
         self.crawler_headers = crawler_headers or {}
 
         # 异步的任务数 / Number of asynchronous tasks
@@ -92,14 +99,22 @@ class BaseCrawler:
         # 超时等待时间 / Timeout waiting time
         self._timeout = timeout
         self.timeout = httpx.Timeout(timeout)
-        # 异步客户端 / Asynchronous client
-        self.aclient = httpx.AsyncClient(
-            headers=self.crawler_headers,
-            proxies=self.proxies,
-            timeout=self.timeout,
-            limits=self.limits,
-            transport=self.atransport,
-        )
+
+        # 标记 client 是否为外部注入 / Whether the client is externally injected
+        self._external_client = aclient is not None
+        if self._external_client:
+            # 复用调用方传入的长生命周期 client（连接池复用）
+            # Reuse the long-lived client from the caller (connection pool reuse)
+            self.aclient = aclient
+        else:
+            # 自建 client：退出时会关闭 / Self-created client: closed on exit
+            self.aclient = httpx.AsyncClient(
+                headers=self.crawler_headers,
+                proxies=self.proxies,
+                timeout=self.timeout,
+                limits=self.limits,
+                transport=self.atransport,
+            )
 
     async def fetch_response(self, endpoint: str) -> Response:
         """获取数据 (Get data)
@@ -171,19 +186,30 @@ class BaseCrawler:
 
             raise APIResponseError("获取数据失败")
 
-    async def get_fetch_data(self, url: str):
+    async def get_fetch_data(self, url: str, headers: dict = None):
         """
         获取GET端点数据 (Get GET endpoint data)
 
         Args:
             url (str): 端点URL (Endpoint URL)
+            headers (dict): 按需请求头，覆盖默认请求头/最新cookie
+                (Per-request headers overriding defaults / latest cookie)
 
         Returns:
             response: 响应内容 (Response content)
         """
+        # 合并请求头：默认头 + 按需传入的最新头（按需头优先）
+        # Merge headers: defaults first, per-request overrides take precedence.
+        # 这样共享 client 也能用到热更新后的 cookie。
+        request_headers = {**self.crawler_headers}
+        if headers:
+            request_headers.update(headers)
+
         for attempt in range(self._max_retries):
             try:
-                response = await self.aclient.get(url, follow_redirects=True)
+                response = await self.aclient.get(
+                    url, headers=request_headers or None, follow_redirects=True
+                )
                 if not response.text.strip() or not response.content:
                     error_message = "第 {0} 次响应内容为空, 状态码: {1}, URL:{2}".format(attempt + 1,
                                                                                          response.status_code,
@@ -214,21 +240,28 @@ class BaseCrawler:
             except APIError as e:
                 e.display_error()
 
-    async def post_fetch_data(self, url: str, params: dict = {}, data=None):
+    async def post_fetch_data(self, url: str, params: dict = {}, data=None, headers: dict = None):
         """
         获取POST端点数据 (Get POST endpoint data)
 
         Args:
             url (str): 端点URL (Endpoint URL)
             params (dict): POST请求参数 (POST request parameters)
+            headers (dict): 按需请求头，覆盖默认请求头/最新cookie
+                (Per-request headers overriding defaults / latest cookie)
 
         Returns:
             response: 响应内容 (Response content)
         """
+        request_headers = {**self.crawler_headers}
+        if headers:
+            request_headers.update(headers)
+
         for attempt in range(self._max_retries):
             try:
                 response = await self.aclient.post(
                     url,
+                    headers=request_headers or None,
                     json=None if not params else dict(params),
                     data=None if not data else data,
                     follow_redirects=True
@@ -340,10 +373,14 @@ class BaseCrawler:
             raise APIResponseError(f"HTTP状态错误: {status_code}")
 
     async def close(self):
-        await self.aclient.aclose()
+        # 仅关闭自建的 client；外部注入的共享 client 由其所有者负责关闭
+        # Only close self-created clients; the externally injected shared
+        # client is owned and closed by its creator.
+        if not self._external_client:
+            await self.aclient.aclose()
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        await self.aclient.aclose()
+        await self.close()

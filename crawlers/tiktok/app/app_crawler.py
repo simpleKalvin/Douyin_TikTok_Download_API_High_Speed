@@ -37,6 +37,7 @@ import asyncio  # 异步I/O
 import time  # 时间操作
 import yaml  # 配置文件
 import os  # 系统操作
+import httpx  # 异步HTTP客户端 / Async HTTP client
 
 # 基础爬虫客户端和TikTokAPI端点
 from crawlers.base_crawler import BaseCrawler
@@ -64,6 +65,21 @@ with open(f"{path}/config.yaml", "r", encoding="utf-8") as f:
 
 class TikTokAPPCrawler:
 
+    def __init__(self):
+        # 共享的 httpx.AsyncClient，跨请求复用连接池（keep-alive）
+        # Shared httpx.AsyncClient that reuses the connection pool across requests
+        tiktok_config = config["TokenManager"]["tiktok"]
+        proxies = {
+            "http://": tiktok_config["proxies"]["http"],
+            "https://": tiktok_config["proxies"]["https"],
+        }
+        self._shared_client = httpx.AsyncClient(
+            proxies=proxies if any(proxies.values()) else None,
+            timeout=httpx.Timeout(10),
+            limits=httpx.Limits(max_connections=50),
+            transport=httpx.AsyncHTTPTransport(retries=3),
+        )
+
     # 从配置文件中获取TikTok的请求头
     async def get_tiktok_headers(self):
         tiktok_config = config["TokenManager"]["tiktok"]
@@ -83,17 +99,19 @@ class TikTokAPPCrawler:
 
     # 获取单个作品数据
     # @deprecated("TikTok APP fetch_one_video is deprecated and will be removed in a future release. Use Web API instead. | TikTok APP fetch_one_video 已弃用，将在将来的版本中删除。请改用Web API。")
-    @retry(stop=stop_after_attempt(10), wait=wait_fixed(1))
+    # 降级重试：原为 10 次固定 1s，与 BaseCrawler 的重试叠加最坏 30 次请求；
+    # 改为 3 次避免单请求长时间卡顿。
+    @retry(stop=stop_after_attempt(3), wait=wait_fixed(1))
     async def fetch_one_video(self, aweme_id: str):
         # 获取TikTok的实时Cookie
         kwargs = await self.get_tiktok_headers()
         params = FeedVideoDetail(aweme_id=aweme_id)
         param_str = model_to_query_string(params)
         url = f"{TikTokAPIEndpoints.HOME_FEED}?{param_str}"
-        # 创建一个基础爬虫
-        base_crawler = BaseCrawler(proxies=kwargs["proxies"], crawler_headers=kwargs["headers"])
+        # 复用共享 client（不关闭）/ Reuse the shared client (not closed here)
+        base_crawler = BaseCrawler(aclient=self._shared_client)
         async with base_crawler as crawler:
-            response = await crawler.fetch_get_json(url)
+            response = await crawler.fetch_get_json(url, headers=kwargs["headers"])
             response = response.get("aweme_list")[0]
             if response.get("aweme_id") != aweme_id:
                 raise Exception("作品ID错误/Video ID error")

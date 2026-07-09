@@ -37,6 +37,7 @@ import asyncio  # 异步I/O
 import os  # 系统操作
 import time  # 时间操作
 from urllib.parse import urlencode, quote  # URL编码
+import httpx  # 异步HTTP客户端 / Async HTTP client
 import yaml  # 配置文件
 
 # 基础爬虫客户端和抖音API端点
@@ -69,6 +70,23 @@ with open(f"{path}/config.yaml", "r", encoding="utf-8") as f:
 
 class DouyinWebCrawler:
 
+    def __init__(self):
+        # 共享的 httpx.AsyncClient，跨请求复用连接池（keep-alive），
+        # 避免 DNS / TCP / TLS 握手开销。
+        # Shared httpx.AsyncClient that reuses the connection pool
+        # (keep-alive) across requests to avoid DNS/TCP/TLS overhead.
+        douyin_config = config["TokenManager"]["douyin"]
+        proxies = {
+            "http://": douyin_config["proxies"]["http"],
+            "https://": douyin_config["proxies"]["https"],
+        }
+        self._shared_client = httpx.AsyncClient(
+            proxies=proxies if any(proxies.values()) else None,
+            timeout=httpx.Timeout(10),
+            limits=httpx.Limits(max_connections=50),
+            transport=httpx.AsyncHTTPTransport(retries=3),
+        )
+
     # 从配置文件中获取抖音的请求头
     async def get_douyin_headers(self):
         douyin_config = config["TokenManager"]["douyin"]
@@ -89,8 +107,8 @@ class DouyinWebCrawler:
     async def fetch_one_video(self, aweme_id: str):
         # 获取抖音的实时Cookie
         kwargs = await self.get_douyin_headers()
-        # 创建一个基础爬虫
-        base_crawler = BaseCrawler(proxies=kwargs["proxies"], crawler_headers=kwargs["headers"])
+        # 复用共享 client（不关闭）/ Reuse the shared client (not closed here)
+        base_crawler = BaseCrawler(aclient=self._shared_client)
         async with base_crawler as crawler:
             # 创建一个作品详情的BaseModel参数
             params = PostDetail(aweme_id=aweme_id)
@@ -106,7 +124,8 @@ class DouyinWebCrawler:
             a_bogus = BogusManager.ab_model_2_endpoint(params_dict, kwargs["headers"]["User-Agent"])
             endpoint = f"{DouyinAPIEndpoints.POST_DETAIL}?{urlencode(params_dict)}&a_bogus={a_bogus}"
 
-            response = await crawler.fetch_get_json(endpoint)
+            # 按需传入最新请求头（含热更新后的 cookie）
+            response = await crawler.fetch_get_json(endpoint, headers=kwargs["headers"])
         return response
 
     # 获取用户发布作品数据
@@ -325,8 +344,9 @@ class DouyinWebCrawler:
         return await SecUserIdFetcher.get_all_sec_user_id(urls)
 
     # 提取单个作品id
-    async def get_aweme_id(self, url: str):
-        return await AwemeIdFetcher.get_aweme_id(url)
+    async def get_aweme_id(self, url: str, client: httpx.AsyncClient = None):
+        # 复用共享 client（短链重定向也复用连接池）
+        return await AwemeIdFetcher.get_aweme_id(url, client=client or self._shared_client)
 
     # 提取列表作品id
     async def get_all_aweme_id(self, urls: list):

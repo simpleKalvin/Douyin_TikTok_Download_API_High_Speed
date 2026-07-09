@@ -36,6 +36,7 @@ import asyncio  # 异步I/O
 import os  # 系统操作
 import time  # 时间操作
 import yaml  # 配置文件
+import httpx  # 异步HTTP客户端 / Async HTTP client
 
 # 基础爬虫客户端和哔哩哔哩API端点
 from crawlers.base_crawler import BaseCrawler
@@ -54,6 +55,21 @@ with open(f"{path}/config.yaml", "r", encoding="utf-8") as f:
 
 
 class BilibiliWebCrawler:
+
+    def __init__(self):
+        # 共享的 httpx.AsyncClient，跨请求复用连接池（keep-alive）
+        # Shared httpx.AsyncClient that reuses the connection pool across requests
+        bili_config = config['TokenManager']['bilibili']
+        proxies = {
+            "http://": bili_config["proxies"]["http"],
+            "https://": bili_config["proxies"]["https"],
+        }
+        self._shared_client = httpx.AsyncClient(
+            proxies=proxies if any(proxies.values()) else None,
+            timeout=httpx.Timeout(10),
+            limits=httpx.Limits(max_connections=50),
+            transport=httpx.AsyncHTTPTransport(retries=3),
+        )
 
     # 从配置文件读取哔哩哔哩请求头
     async def get_bilibili_headers(self):
@@ -76,21 +92,21 @@ class BilibiliWebCrawler:
     async def fetch_one_video(self, bv_id: str) -> dict:
         # 获取请求头信息
         kwargs = await self.get_bilibili_headers()
-        # 创建基础爬虫对象
-        base_crawler = BaseCrawler(proxies=kwargs["proxies"], crawler_headers=kwargs["headers"])
+        # 复用共享 client（不关闭）/ Reuse the shared client (not closed here)
+        base_crawler = BaseCrawler(aclient=self._shared_client)
         async with base_crawler as crawler:
             # 创建请求endpoint
             endpoint = f"{BilibiliAPIEndpoints.POST_DETAIL}?bvid={bv_id}"
             # 发送请求，获取请求响应结果
-            response = await crawler.fetch_get_json(endpoint)
+            response = await crawler.fetch_get_json(endpoint, headers=kwargs["headers"])
         return response
 
     # 获取视频流地址
     async def fetch_video_playurl(self, bv_id: str, cid: str, qn: str = "64") -> dict:
         # 获取请求头信息
         kwargs = await self.get_bilibili_headers()
-        # 创建基础爬虫对象
-        base_crawler = BaseCrawler(proxies=kwargs["proxies"], crawler_headers=kwargs["headers"])
+        # 复用共享 client（不关闭）/ Reuse the shared client (not closed here)
+        base_crawler = BaseCrawler(aclient=self._shared_client)
         async with base_crawler as crawler:
             # 通过模型生成基本请求参数
             params = PlayUrl(bvid=bv_id, cid=cid, qn=qn)
@@ -98,7 +114,7 @@ class BilibiliWebCrawler:
             generator = EndpointGenerator(params.dict())
             endpoint = await generator.video_playurl_endpoint()
             # 发送请求，获取请求响应结果
-            response = await crawler.fetch_get_json(endpoint)
+            response = await crawler.fetch_get_json(endpoint, headers=kwargs["headers"])
         return response
 
     # 获取用户发布视频作品数据

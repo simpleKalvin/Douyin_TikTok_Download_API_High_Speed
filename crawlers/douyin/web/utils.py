@@ -411,12 +411,14 @@ class AwemeIdFetcher:
     _DOUYIN_DISCOVER_URL_PATTERN = re.compile(r"modal_id=([0-9]+)")
 
     @classmethod
-    async def get_aweme_id(cls, url: str) -> str:
+    async def get_aweme_id(cls, url: str, client: httpx.AsyncClient = None) -> str:
         """
         从单个url中获取aweme_id (Get aweme_id from a single url)
 
         Args:
             url (str): 输入的url (Input url)
+            client (httpx.AsyncClient): 可选的共享 client，传入则复用连接池
+                且不被关闭 / Optional shared client, reused and NOT closed
 
         Returns:
             str: 匹配到的aweme_id (Matched aweme_id)
@@ -425,29 +427,46 @@ class AwemeIdFetcher:
         if not isinstance(url, str):
             raise TypeError("参数必须是字符串类型")
 
+        # 解析逻辑：传入 client 则复用，否则临时新建
+        # Resolution: reuse the passed-in client, else create a temporary one.
+        async def _resolve(c: httpx.AsyncClient) -> str:
+            response = await c.get(url, follow_redirects=True)
+            response.raise_for_status()
+
+            response_url = str(response.url)
+
+            # 按顺序尝试匹配视频ID
+            for pattern in [
+                cls._DOUYIN_VIDEO_URL_PATTERN,
+                cls._DOUYIN_VIDEO_URL_PATTERN_NEW,
+                cls._DOUYIN_NOTE_URL_PATTERN,
+                cls._DOUYIN_DISCOVER_URL_PATTERN
+            ]:
+                match = pattern.search(response_url)
+                if match:
+                    return match.group(1)
+
+            raise APIResponseError("未在响应的地址中找到 aweme_id，检查链接是否为作品页")
+
+        if client is not None:
+            try:
+                return await _resolve(client)
+            except httpx.RequestError as exc:
+                raise APIConnectionError(
+                    f"请求端点失败，请检查当前网络环境。链接：{url}，代理：{TokenManager.proxies}，异常类名：{cls.__name__}，异常详细信息：{exc}"
+                )
+            except httpx.HTTPStatusError as e:
+                raise APIResponseError(
+                    f"链接：{e.response.url}，状态码 {e.response.status_code}：{e.response.text}"
+                )
+
         # 重定向到完整链接
         transport = httpx.AsyncHTTPTransport(retries=5)
         async with httpx.AsyncClient(
                 transport=transport, proxy=None, timeout=10
-        ) as client:
+        ) as tmp_client:
             try:
-                response = await client.get(url, follow_redirects=True)
-                response.raise_for_status()
-
-                response_url = str(response.url)
-
-                # 按顺序尝试匹配视频ID
-                for pattern in [
-                    cls._DOUYIN_VIDEO_URL_PATTERN,
-                    cls._DOUYIN_VIDEO_URL_PATTERN_NEW,
-                    cls._DOUYIN_NOTE_URL_PATTERN,
-                    cls._DOUYIN_DISCOVER_URL_PATTERN
-                ]:
-                    match = pattern.search(response_url)
-                    if match:
-                        return match.group(1)
-
-                raise APIResponseError("未在响应的地址中找到 aweme_id，检查链接是否为作品页")
+                return await _resolve(tmp_client)
 
             except httpx.RequestError as exc:
                 raise APIConnectionError(

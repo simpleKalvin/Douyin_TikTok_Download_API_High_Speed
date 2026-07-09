@@ -37,6 +37,7 @@ import asyncio  # 异步I/O
 import time  # 时间操作
 import yaml  # 配置文件
 import os  # 系统操作
+import httpx  # 异步HTTP客户端 / Async HTTP client
 
 # 基础爬虫客户端和TikTokAPI端点
 from crawlers.base_crawler import BaseCrawler
@@ -79,6 +80,19 @@ class TikTokWebCrawler:
 
     def __init__(self):
         self.proxy_pool = None
+        # 共享的 httpx.AsyncClient，跨请求复用连接池（keep-alive）
+        # Shared httpx.AsyncClient that reuses the connection pool across requests
+        tiktok_config = config["TokenManager"]["tiktok"]
+        proxies = {
+            "http://": tiktok_config["proxies"]["http"],
+            "https://": tiktok_config["proxies"]["https"],
+        }
+        self._shared_client = httpx.AsyncClient(
+            proxies=proxies if any(proxies.values()) else None,
+            timeout=httpx.Timeout(10),
+            limits=httpx.Limits(max_connections=50),
+            transport=httpx.AsyncHTTPTransport(retries=3),
+        )
 
     # 从配置文件中获取TikTok的请求头
     async def get_tiktok_headers(self):
@@ -100,8 +114,8 @@ class TikTokWebCrawler:
     async def fetch_one_video(self, itemId: str):
         # 获取TikTok的实时Cookie
         kwargs = await self.get_tiktok_headers()
-        # 创建一个基础爬虫
-        base_crawler = BaseCrawler(proxies=kwargs["proxies"], crawler_headers=kwargs["headers"])
+        # 复用共享 client（不关闭）/ Reuse the shared client (not closed here)
+        base_crawler = BaseCrawler(aclient=self._shared_client)
         async with base_crawler as crawler:
             # 创建一个作品详情的BaseModel参数
             params = PostDetail(itemId=itemId)
@@ -109,7 +123,7 @@ class TikTokWebCrawler:
             endpoint = BogusManager.model_2_endpoint(
                 TikTokAPIEndpoints.POST_DETAIL, params.dict(), kwargs["headers"]["User-Agent"]
             )
-            response = await crawler.fetch_get_json(endpoint)
+            response = await crawler.fetch_get_json(endpoint, headers=kwargs["headers"])
         return response
 
     # 获取用户的个人信息
@@ -317,8 +331,9 @@ class TikTokWebCrawler:
         return await SecUserIdFetcher.get_all_secuid(urls)
 
     # 提取单个作品id
-    async def get_aweme_id(self, url: str):
-        return await AwemeIdFetcher.get_aweme_id(url)
+    async def get_aweme_id(self, url: str, client: httpx.AsyncClient = None):
+        # 复用共享 client（短链重定向也复用连接池）
+        return await AwemeIdFetcher.get_aweme_id(url, client=client or self._shared_client)
 
     # 提取列表作品id
     async def get_all_aweme_id(self, urls: list):
